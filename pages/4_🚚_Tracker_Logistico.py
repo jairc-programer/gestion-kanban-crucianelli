@@ -24,27 +24,57 @@ else:
     def es_si(val):
         return str(val).strip().upper() in ['SI', 'OK', 'COMPLETADO', 'TRUE', '1']
 
-    def calcular_estado_general(row):
+    def contar_hitos(row):
         c_sap = es_si(row.get('Estado SAP', 'NO'))
         c_imp = es_si(row.get('Estado Impresion', 'NO'))
         c_pst = es_si(row.get('Estado Puesto', 'Pendiente'))
-        
-        c = sum([c_sap, c_imp, c_pst])
+        return sum([c_sap, c_imp, c_pst])
+
+    def calcular_estado_general(row):
+        c = contar_hitos(row)
         if c == 3:
             return "COMPLETADO"
         elif c > 0:
             return "EN PROCESO"
         return "PENDIENTE"
 
+    df_trk['Hitos Completados'] = df_trk.apply(contar_hitos, axis=1)
     df_trk['Estado General'] = df_trk.apply(calcular_estado_general, axis=1)
 
     # --- BARRA DE FILTROS AVANZADOS ---
     with st.container(border=True):
         st.markdown("##### 🔍 Filtros de Tareas Logísticas")
-        col_f_gen, col_f_sap, col_f_imp, col_f_pst = st.columns([1.2, 1, 1, 1])
+        
+        col_busq, col_hitos, col_acc, col_f_gen = st.columns([1.3, 1.4, 1.1, 1.0])
+
+        with col_busq:
+            busq_k_mat = st.text_input(
+                "Buscar Código K o Material:",
+                placeholder="ej. K00005374 o CM001356"
+            ).strip().upper()
+
+        with col_hitos:
+            filter_hitos = st.selectbox(
+                "Progreso (3 Pasos):",
+                [
+                    "TODOS",
+                    "✅ 3/3 Completos (SAP + Impreso + Puesto)",
+                    "🟡 2/3 En Progreso",
+                    "🟠 1/3 Iniciados",
+                    "🔴 0/3 Sin Iniciar"
+                ]
+            )
+
+        with col_acc:
+            acciones_disp = ["TODOS"] + sorted(
+                df_trk['Tipo de Acción'].dropna().astype(str).str.strip().str.upper().unique().tolist()
+            )
+            filter_accion = st.selectbox("Tipo de Acción:", acciones_disp)
 
         with col_f_gen:
-            estado_filter = st.selectbox("Estado General:", ["TODOS", "PENDIENTES", "COMPLETADOS"], index=1)
+            estado_filter = st.selectbox("Estado General:", ["TODOS", "PENDIENTES", "COMPLETADOS"], index=0)
+
+        col_f_sap, col_f_imp, col_f_pst = st.columns(3)
 
         with col_f_sap:
             filter_sap = st.selectbox("1. Carga en SAP:", ["TODOS", "Pendiente SAP", "Realizado SAP"])
@@ -57,6 +87,27 @@ else:
 
     # --- APLICACIÓN DE FILTROS COMBINADOS ---
     df_show = df_trk.copy()
+
+    # 0. Filtro por Código K o Material
+    if busq_k_mat:
+        df_show = df_show[
+            df_show['Código K'].fillna('').astype(str).str.upper().str.contains(busq_k_mat, regex=False) |
+            df_show['Material'].fillna('').astype(str).str.upper().str.contains(busq_k_mat, regex=False)
+        ]
+
+    # 0.1 Filtro por Progreso de 3 Hitos
+    if filter_hitos.startswith("✅ 3/3"):
+        df_show = df_show[df_show['Hitos Completados'] == 3]
+    elif filter_hitos.startswith("🟡 2/3"):
+        df_show = df_show[df_show['Hitos Completados'] == 2]
+    elif filter_hitos.startswith("🟠 1/3"):
+        df_show = df_show[df_show['Hitos Completados'] == 1]
+    elif filter_hitos.startswith("🔴 0/3"):
+        df_show = df_show[df_show['Hitos Completados'] == 0]
+
+    # 0.2 Filtro por Tipo de Acción
+    if filter_accion != "TODOS":
+        df_show = df_show[df_show['Tipo de Acción'].fillna('').astype(str).str.strip().str.upper() == filter_accion]
 
     # 1. Filtro General
     if estado_filter == "PENDIENTES":
@@ -82,6 +133,15 @@ else:
     elif filter_pst == "En Puesto":
         df_show = df_show[df_show['Estado Puesto'].apply(es_si)]
 
+    # --- RESUMEN RÁPIDO ---
+    total_3_3 = int((df_trk['Hitos Completados'] == 3).sum())
+    total_pend = int((df_trk['Hitos Completados'] < 3).sum())
+
+    m1, m2, m3 = st.columns(3)
+    m1.metric("📋 Mostrando Tareas", f"{len(df_show)} de {len(df_trk)}")
+    m2.metric("✅ Completados (3/3 Pasos)", total_3_3)
+    m3.metric("⏳ Con Pasos Pendientes", total_pend)
+
     st.markdown(f"##### 📋 Tareas Solicitadas por Procesos ({len(df_show)} de {len(df_trk)})")
     
     if df_show.empty:
@@ -94,6 +154,7 @@ else:
             action_type = str(row.get('Tipo de Acción', 'ACCIÓN')).strip().upper()
             puesto_dest = str(row.get('Puesto Destino', '-')).strip().upper()
             est_gen = str(row.get('Estado General', 'PENDIENTE'))
+            hitos_ok = int(row.get('Hitos Completados', 0))
             solicitante = str(row.get('Usuario Solicitante', 'Sistema'))
             
             # Formatear la fecha a zona horaria de Argentina
@@ -122,7 +183,7 @@ else:
 
             badge = "🔴" if est_gen == "PENDIENTE" else ("🟡" if est_gen == "EN PROCESO" else "🟢")
 
-            with st.expander(f"{badge} [{action_type}] Código K: {k_code} | Material: {mat_code} | Destino: {puesto_dest} ({est_gen})"):
+            with st.expander(f"{badge} [{action_type}] Código K: {k_code} | Material: {mat_code} | Destino: {puesto_dest} ({est_gen} - {hitos_ok}/3)"):
                 c1, c_checks, c2 = st.columns([1.8, 1.8, 1.4])
                 
                 # --- DATOS DE LA SOLICITUD ---
