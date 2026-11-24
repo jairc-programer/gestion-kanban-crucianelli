@@ -149,7 +149,10 @@ if not df_trk.empty:
         if pd.isna(val) or str(val).strip() in ['-', '', 'nan', 'None']:
             return None
         try:
-            return pd.to_datetime(val)
+            dt = pd.to_datetime(val)
+            if hasattr(dt, 'tz') and dt.tz is not None:
+                dt = dt.tz_localize(None)
+            return dt
         except Exception:
             return None
 
@@ -157,14 +160,16 @@ if not df_trk.empty:
     
     col_f_imp = 'Fecha Impresion' if 'Fecha Impresion' in df_trk.columns else 'fecha_impresion'
     col_f_fin = 'Fecha Ejecución Logística' if 'Fecha Ejecución Logística' in df_trk.columns else 'fecha_finalizacion'
+    col_f_sap = 'Fecha SAP' if 'Fecha SAP' in df_trk.columns else 'fecha_sap'
     
+    df_trk['dt_sap'] = df_trk[col_f_sap].apply(parse_dt) if col_f_sap in df_trk.columns else None
     df_trk['dt_imp'] = df_trk[col_f_imp].apply(parse_dt) if col_f_imp in df_trk.columns else None
     df_trk['dt_pst'] = df_trk[col_f_fin].apply(parse_dt) if col_f_fin in df_trk.columns else None
 
-    # FILTRO POR RANGO DE FECHAS
+    # FILTRO POR RANGO DE FECHAS Y AGRUPACIÓN TEMPORAL
     with st.container(border=True):
-        st.markdown("##### 📅 Filtro por Rango de Fechas de Solicitud")
-        col_f1, col_f2 = st.columns(2)
+        st.markdown("##### 📅 Filtros de Período y Agrupación del Gráfico")
+        col_f1, col_f2, col_f3 = st.columns([1, 1, 1.2])
         f_min_default = datetime.now() - timedelta(days=90)
         f_max_default = datetime.now()
         
@@ -172,6 +177,12 @@ if not df_trk.empty:
             fecha_inicio = st.date_input("Fecha Desde:", value=f_min_default.date())
         with col_f2:
             fecha_fin = st.date_input("Fecha Hasta:", value=f_max_default.date())
+        with col_f3:
+            granularidad = st.selectbox(
+                "Agrupar Gráfico por:",
+                ["Semanal (7 días)", "Quincenal (15 días)", "Diario"],
+                index=0
+            )
 
     # Filtrar dataframe según rango seleccionado
     if 'dt_solicitud' in df_trk.columns and df_trk['dt_solicitud'].notna().any():
@@ -187,16 +198,19 @@ if not df_trk.empty:
             return round((dt2 - dt1).total_seconds() / 3600.0, 2)
         return np.nan
 
+    # Cálculo de tiempos por etapa
+    df_trk_filtered['Horas_SAP'] = df_trk_filtered.apply(lambda r: diff_horas(r.get('dt_solicitud'), r.get('dt_sap')), axis=1)
     df_trk_filtered['Horas_Imp'] = df_trk_filtered.apply(lambda r: diff_horas(r.get('dt_solicitud'), r.get('dt_imp')), axis=1)
-    df_trk_filtered['Horas_Pst'] = df_trk_filtered.apply(lambda r: diff_horas(r.get('dt_solicitud'), r.get('dt_pst')), axis=1)
+    df_trk_filtered['Horas_Traslado_Pst'] = df_trk_filtered.apply(lambda r: diff_horas(r.get('dt_imp'), r.get('dt_pst')), axis=1)
+    df_trk_filtered['Horas_Total_Pst'] = df_trk_filtered.apply(lambda r: diff_horas(r.get('dt_solicitud'), r.get('dt_pst')), axis=1)
 
     # EVALUACIÓN DE SLAs
     sla_imp_cumplidos = (df_trk_filtered['Horas_Imp'] <= 24).sum()
     sla_imp_totales = df_trk_filtered['Horas_Imp'].dropna().count()
     pct_imp = (sla_imp_cumplidos / sla_imp_totales * 100) if sla_imp_totales > 0 else 0
 
-    sla_pst_cumplidos = (df_trk_filtered['Horas_Pst'] <= 48).sum()
-    sla_pst_totales = df_trk_filtered['Horas_Pst'].dropna().count()
+    sla_pst_cumplidos = (df_trk_filtered['Horas_Total_Pst'] <= 48).sum()
+    sla_pst_totales = df_trk_filtered['Horas_Total_Pst'].dropna().count()
     pct_pst = (sla_pst_cumplidos / sla_pst_totales * 100) if sla_pst_totales > 0 else 0
 
     # Estado de Carga SAP
@@ -205,38 +219,114 @@ if not df_trk.empty:
     tot_general = df_trk_filtered.shape[0]
     pct_sap = (tot_sap_ok / tot_general * 100) if tot_general > 0 else 0
 
-    kpi_col1, kpi_col2, kpi_col3 = st.columns(3)
-    kpi_col1.metric("💻 Carga en SAP Realizada", f"{pct_sap:.0f}%", f"{tot_sap_ok} de {tot_general} tareas")
-    kpi_col2.metric("🖨️ SLA Impresión (<24h)", f"{pct_imp:.0f}%", f"{df_trk_filtered['Horas_Imp'].mean():.1f} hs prom." if pd.notna(df_trk_filtered['Horas_Imp'].mean()) else "Sin datos")
-    kpi_col3.metric("📍 SLA Puesto Destino (<48h)", f"{pct_pst:.0f}%", f"{df_trk_filtered['Horas_Pst'].mean():.1f} hs prom." if pd.notna(df_trk_filtered['Horas_Pst'].mean()) else "Sin datos")
+    prom_imp = df_trk_filtered['Horas_Imp'].mean()
+    prom_traslado = df_trk_filtered['Horas_Traslado_Pst'].mean()
+    prom_total = df_trk_filtered['Horas_Total_Pst'].mean()
 
-    # Gráfico de tendencias
+    kpi_col1, kpi_col2, kpi_col3, kpi_col4 = st.columns(4)
+    kpi_col1.metric(
+        "1️⃣ Carga en SAP",
+        f"{pct_sap:.0f}%",
+        f"{tot_sap_ok} de {tot_general} tareas"
+    )
+    kpi_col2.metric(
+        "2️⃣ Solicitud → Impresión (<24h)",
+        f"{pct_imp:.0f}%",
+        f"{prom_imp:.1f} hs prom." if pd.notna(prom_imp) else "Sin datos"
+    )
+    kpi_col3.metric(
+        "3️⃣ Impresión → Puesto Destino",
+        f"{prom_traslado:.1f} hs" if pd.notna(prom_traslado) else "Sin datos",
+        "Tiempo traslado físico"
+    )
+    kpi_col4.metric(
+        "🏁 Ciclo Total al Puesto (<48h)",
+        f"{pct_pst:.0f}%",
+        f"{prom_total:.1f} hs prom. total" if pd.notna(prom_total) else "Sin datos"
+    )
+
+    # --- GRÁFICO EVOLUTIVO DESGLOSADO POR ETAPAS ---
     df_trk_valid = df_trk_filtered.dropna(subset=['dt_solicitud']).copy() if 'dt_solicitud' in df_trk_filtered.columns else pd.DataFrame()
+    
     if not df_trk_valid.empty:
-        df_trk_valid['Fecha_Dia'] = df_trk_valid['dt_solicitud'].dt.strftime('%Y-%m-%d')
-        
-        df_group = df_trk_valid.groupby('Fecha_Dia').agg(
-            Horas_Pst=('Horas_Pst', 'mean'),
-            Horas_Imp=('Horas_Imp', 'mean')
-        ).reset_index()
+        # Definir período de agrupación
+        if granularidad == "Semanal (7 días)":
+            df_trk_valid['Periodo_Sort'] = df_trk_valid['dt_solicitud'].dt.to_period('W').apply(lambda p: p.start_time)
+            df_trk_valid['Periodo_Label'] = df_trk_valid['Periodo_Sort'].dt.strftime('Sem %d/%m/%y')
+        elif granularidad == "Quincenal (15 días)":
+            def a_quincena(dt):
+                dia_q = 1 if dt.day <= 15 else 16
+                return dt.replace(day=dia_q, hour=0, minute=0, second=0, microsecond=0)
+            df_trk_valid['Periodo_Sort'] = df_trk_valid['dt_solicitud'].apply(a_quincena)
+            df_trk_valid['Periodo_Label'] = df_trk_valid['Periodo_Sort'].apply(
+                lambda d: f"1ª Q {d.strftime('%m/%y')}" if d.day == 1 else f"2ª Q {d.strftime('%m/%y')}"
+            )
+        else:
+            df_trk_valid['Periodo_Sort'] = df_trk_valid['dt_solicitud'].dt.floor('D')
+            df_trk_valid['Periodo_Label'] = df_trk_valid['Periodo_Sort'].dt.strftime('%d/%m/%Y')
 
-        st.markdown("##### 📈 Evolución Temporal de Tiempos de Respuesta (Horas)")
-        
-        fig_line = go.Figure()
-        fig_line.add_trace(go.Scatter(
-            x=df_group['Fecha_Dia'], y=df_group['Horas_Pst'], mode='lines+markers',
-            name='Total Llevado a Puesto', line=dict(color='#4285F4', width=3, shape='spline')
-        ))
-        fig_line.add_trace(go.Scatter(
-            x=df_group['Fecha_Dia'], y=df_group['Horas_Imp'], mode='lines+markers',
-            name='Carga a Impresión', line=dict(color='#F2994A', width=3, shape='spline')
+        df_group = df_trk_valid.groupby(['Periodo_Sort', 'Periodo_Label']).agg(
+            Cant_Tareas=('dt_solicitud', 'count'),
+            Horas_Imp=('Horas_Imp', 'mean'),
+            Horas_Traslado_Pst=('Horas_Traslado_Pst', 'mean'),
+            Horas_Total_Pst=('Horas_Total_Pst', 'mean')
+        ).reset_index().sort_values('Periodo_Sort')
+
+        st.markdown(f"##### 📈 Desglose de Tiempos por Etapa — Vista {granularidad} (Horas Promedio)")
+        st.caption("ℹ️ Cada barra descompone el ciclo en **Etapa 1+2 (Carga SAP e Impresión)** + **Etapa 3 (Traslado al Puesto)**, y la línea superior marca el **Tiempo Total**.")
+
+        fig_combo = go.Figure()
+
+        # Barra 1: Solicitud -> Impresión (incluye Carga SAP + Impresión)
+        fig_combo.add_trace(go.Bar(
+            x=df_group['Periodo_Label'],
+            y=df_group['Horas_Imp'].round(1),
+            name='1+2. Carga SAP e Impresión (hs)',
+            marker_color='#F2994A',
+            customdata=df_group['Cant_Tareas'],
+            hovertemplate='<b>%{x}</b><br>SAP + Impresión: %{y:.1f} hs<br>Tareas en período: %{customdata}<extra></extra>'
         ))
 
-        fig_line.update_layout(
-            xaxis_title="Fecha de Solicitud", yaxis_title="Horas Transcurridas",
-            hovermode="x unified", legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
-            margin=dict(t=30, b=20, l=10, r=10), height=380
+        # Barra 2: Impresión -> Puesto Destino
+        fig_combo.add_trace(go.Bar(
+            x=df_group['Periodo_Label'],
+            y=df_group['Horas_Traslado_Pst'].round(1),
+            name='3. Impresión → Puesto Trabajo (hs)',
+            marker_color='#2A9D8F',
+            hovertemplate='<b>%{x}</b><br>Traslado a Puesto: %{y:.1f} hs<extra></extra>'
+        ))
+
+        # Línea Total: Solicitud -> Puesto Destino
+        fig_combo.add_trace(go.Scatter(
+            x=df_group['Periodo_Label'],
+            y=df_group['Horas_Total_Pst'].round(1),
+            mode='lines+markers+text',
+            text=df_group['Horas_Total_Pst'].apply(lambda v: f"{v:.0f}h" if pd.notna(v) else ""),
+            textposition='top center',
+            name='🏁 Tiempo Total Ciclo (hs)',
+            line=dict(color='#4285F4', width=3),
+            marker=dict(size=8),
+            hovertemplate='<b>%{x}</b><br>Total Ciclo: %{y:.1f} hs<extra></extra>'
+        ))
+
+        # Línea de referencia SLA 48h
+        fig_combo.add_hline(
+            y=48,
+            line_dash="dash",
+            line_color="#E76F51",
+            annotation_text="Meta SLA Total (48h)",
+            annotation_position="top left"
         )
-        st.plotly_chart(fig_line, use_container_width=True)
+
+        fig_combo.update_layout(
+            barmode='stack',
+            xaxis_title="Período de Solicitud",
+            yaxis_title="Horas Promedio Transcurridas",
+            hovermode="x unified",
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
+            margin=dict(t=45, b=20, l=10, r=10),
+            height=420
+        )
+        st.plotly_chart(fig_combo, use_container_width=True)
 else:
     st.info("Aún no hay registros en el Tracker Logístico de Supabase para analizar SLAs.")
