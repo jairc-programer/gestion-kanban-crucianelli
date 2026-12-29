@@ -1,11 +1,10 @@
 import streamlit as st
-import pandas as pd
 from utils.style import aplicar_estilo_enterprise, formatear_fecha_arg
-from src.services.db_service import obtener_auditoria_df, obtener_tracker_df
+from src.services.db_service import obtener_auditoria_df
+from src.services.auth_service import verificar_password, hash_password, actualizar_rol_usuario
 from src.database.connection import get_db_session
 from src.database.models import Usuario, LogAuditoria, TrackerSolicitud
 
-# Aplicar estilo visual Enterprise
 aplicar_estilo_enterprise()
 
 if 'usuario' not in st.session_state or not st.session_state['usuario']:
@@ -16,7 +15,6 @@ usr_rol = st.session_state['usuario']['rol']
 
 st.subheader("👤 Mi Perfil de Usuario")
 
-# --- 1. FICHA TÉCNICA DEL USUARIO ---
 with st.container(border=True):
     col1, col2, col3 = st.columns(3)
     with col1:
@@ -48,8 +46,8 @@ with st.expander("🔑 Cambiar mi contraseña de acceso"):
             else:
                 with get_db_session() as db:
                     u = db.query(Usuario).filter(Usuario.email.ilike(usr_email.strip())).first()
-                    if u and u.password == pass_actual:
-                        u.password = pass_nueva
+                    if u and verificar_password(pass_actual.strip(), u.password_hash):
+                        u.password_hash = hash_password(pass_nueva.strip())
                         db.commit()
                         st.success("✅ ¡Contraseña actualizada exitosamente!")
                         st.toast("✅ Contraseña cambiada", icon="🔒")
@@ -63,7 +61,6 @@ st.markdown("### 📜 Mi Historial de Operaciones")
 df_aud = obtener_auditoria_df()
 
 if not df_aud.empty:
-    # Formatear timestamps a hora oficial de Argentina (UTC-3)
     if 'Fecha y Hora' in df_aud.columns:
         df_aud['Fecha y Hora'] = df_aud['Fecha y Hora'].apply(formatear_fecha_arg)
 
@@ -89,6 +86,18 @@ if usr_email.lower().strip() == "jairc@crucianelli.com":
     st.markdown("---")
     st.markdown("### ⚙️ Mantenimiento de Tablas Supabase (Exclusivo)")
     st.warning("⚠️ **Zona de Mantenimiento:** Esta sección solo es visible para tu usuario (`jairc@crucianelli.com`).")
+
+    with st.expander("👥 Asignar / Cambiar Rol de Usuario"):
+        with st.form("form_asignar_rol"):
+            target_email = st.text_input("Correo del usuario:", value="llatanzi@crucianelli.com").strip().lower()
+            target_rol = st.selectbox("Rol:", ["PROCESOS", "LOGISTICA", "CONSULTA"])
+            btn_rol = st.form_submit_button("Actualizar Rol", type="primary")
+            if btn_rol:
+                ok, msg = actualizar_rol_usuario(target_email, target_rol)
+                if ok:
+                    st.success(f"✅ {msg}")
+                else:
+                    st.error(f"❌ {msg}")
     
     with st.expander("🧹 Limpiar Registros de Auditoría o Tracker Logístico"):
         st.write("Esta acción borra los registros de vista en Supabase para las siguientes tablas:")
