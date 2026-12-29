@@ -13,14 +13,12 @@ def verificar_password(password_plana: str, pass_db: str) -> bool:
     if not pass_db:
         return False
         
-    # Si la clave en BD es hash Bcrypt ($2a$, $2b$, $2y$)
     if pass_db.startswith("$2"):
         try:
             return bcrypt.checkpw(password_plana.encode('utf-8'), pass_db.encode('utf-8'))
         except Exception:
             return False
             
-    # Si es hash SHA-256
     hash_sha = hashlib.sha256(password_plana.encode('utf-8')).hexdigest()
     return hash_sha == pass_db
 
@@ -45,22 +43,19 @@ def autenticar_usuario(email: str, password: str):
     conn.close()
     
     if row:
-        # Extraer campos de la BD
         email_db = row["email"]
         pass_db = row["password_hash"]
         rol_db = str(row["rol"])
         
-        # Validar la contraseña
         if verificar_password(pass_clean, pass_db):
             return {"email": email_db, "rol": rol_db}, None
             
     return None, "Correo o contraseña incorrectos."
 
-def registrar_usuario(email: str, password: str):
+def registrar_usuario(email: str, password: str, rol_inicial: str | None = None):
     email_clean = email.strip().lower()
     pass_clean = password.strip()
     
-    # Validación estándar de formato de correo (sin restringir dominio)
     if not es_email_valido(email_clean):
         return False, "Por favor ingrese un correo electrónico válido."
         
@@ -77,8 +72,11 @@ def registrar_usuario(email: str, password: str):
     
     pass_hash = hash_password(pass_clean)
     
-    # Todo usuario nuevo registrado desde la app asumirá el rol restrictivo 'Consulta'
-    rol_asignado = "CONSULTA" if is_pg else "Consulta"
+    roles_validos = {"PROCESOS", "LOGISTICA", "CONSULTA"}
+    if rol_inicial and rol_inicial.strip().upper() in roles_validos:
+        rol_asignado = rol_inicial.strip().upper() if is_pg else rol_inicial.strip().capitalize()
+    else:
+        rol_asignado = "CONSULTA" if is_pg else "Consulta"
     
     try:
         if is_pg:
@@ -93,3 +91,30 @@ def registrar_usuario(email: str, password: str):
     except Exception as e:
         conn.close()
         return False, f"Error al registrar usuario: {str(e)}"
+
+def actualizar_rol_usuario(email: str, nuevo_rol: str):
+    email_clean = email.strip().lower()
+    rol_clean = nuevo_rol.strip().upper()
+    if rol_clean not in {"PROCESOS", "LOGISTICA", "CONSULTA"}:
+        return False, "Rol no válido."
+
+    conn = get_connection()
+    cursor = conn.cursor()
+    is_pg = "psycopg2" in str(type(conn))
+    param = "%s" if is_pg else "?"
+
+    try:
+        if is_pg:
+            query = f"UPDATE usuarios SET rol = {param}::rolusuario WHERE LOWER(TRIM(email)) = {param}"
+        else:
+            query = f"UPDATE usuarios SET rol = {param} WHERE LOWER(TRIM(email)) = {param}"
+        cursor.execute(query, (rol_clean, email_clean))
+        updated = cursor.rowcount
+        conn.commit()
+        conn.close()
+        if updated == 0:
+            return False, "No se encontró el usuario en la base de datos."
+        return True, f"Rol de {email_clean} actualizado a {rol_clean}."
+    except Exception as e:
+        conn.close()
+        return False, f"Error al actualizar rol: {str(e)}"
